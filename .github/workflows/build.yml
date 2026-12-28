@@ -8,6 +8,8 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
+      - uses: actions/cache@v4
+        with: {path: ~/.android/debug.keystore, key: jarvis-key-1}
       - name: Make project
         run: |
           D=app/src/main/java/com/jarvis/ai
@@ -23,7 +25,7 @@ jobs:
           android {
             namespace 'com.jarvis.ai'
             compileSdk 34
-            defaultConfig { applicationId 'com.jarvis.ai'; minSdk 28; targetSdk 34; versionCode 3; versionName '3' }
+            defaultConfig { applicationId 'com.jarvis.ai'; minSdk 28; targetSdk 34; versionCode 4; versionName '3' }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -47,42 +49,8 @@ jobs:
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
               <service android:name=".Svc" android:foregroundServiceType="microphone" android:exported="false"/>
-              <service android:name=".Notif" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-                <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
-              </service>
             </application>
           </manifest>
-          EOF
-          cat > $D/Notif.java <<'EOF'
-          package com.jarvis.ai;
-          import android.app.*; import android.content.Intent; import android.os.Bundle;
-          import android.service.notification.*; import java.util.*;
-          public class Notif extends NotificationListenerService {
-            static final LinkedList<String> msgs = new LinkedList<>();
-            static final Map<String, Notification.Action> replies = new HashMap<>();
-            static Notif me;
-            public void onListenerConnected() { me = this; }
-            public void onNotificationPosted(StatusBarNotification s) {
-              if (!s.getPackageName().startsWith("com.whatsapp")) return;
-              Notification n = s.getNotification();
-              CharSequence who = n.extras.getCharSequence("android.title"), t = n.extras.getCharSequence("android.text");
-              if (who == null || t == null) return;
-              String m = who + ": " + t;
-              if (!msgs.contains(m)) msgs.add(m);
-              if (msgs.size() > 10) msgs.removeFirst();
-              if (n.actions != null) for (Notification.Action a : n.actions)
-                if (a.getRemoteInputs() != null) replies.put(who.toString().toLowerCase(), a);
-            }
-            static boolean reply(String name, String text) {
-              for (String k : replies.keySet()) if (me != null && !name.isEmpty() && k.contains(name.toLowerCase())) {
-                Notification.Action a = replies.get(k); Intent i = new Intent(); Bundle b = new Bundle();
-                for (RemoteInput r : a.getRemoteInputs()) b.putCharSequence(r.getResultKey(), text);
-                RemoteInput.addResultsToIntent(a.getRemoteInputs(), i, b);
-                try { a.actionIntent.send(me, 0, i); return true; } catch (Exception e) { return false; }
-              }
-              return false;
-            }
-          }
           EOF
           cat > $D/Svc.java <<'EOF'
           package com.jarvis.ai;
@@ -163,7 +131,7 @@ jobs:
                 try {
                   String mem = p.getString("mem", ""), hist = p.getString("hist", "");
                   String sys = "Tum Jarvis ho, user ke best friend. Chhota Hinglish jawab do, kabhi kabhi khud suggestion do. "
-                    + "Sirf JSON do: {\"say\":\"\",\"action\":\"none|open|call|answer|end|whatsapp|read\",\"name\":\"\",\"text\":\"\",\"remember\":\"\"}. "
+                    + "Sirf JSON do: {\"say\":\"\",\"action\":\"none|open|call|answer|end|whatsapp\",\"name\":\"\",\"text\":\"\",\"remember\":\"\"}. "
                     + "name = app ya contact. remember = user ke baare mein nayi yaad rakhne wali baat. Action sirf user ke kehne par.\n"
                     + "Time: " + new Date() + "\nYaadein: " + mem + "\nPichli baat: " + hist;
                   JSONObject body = new JSONObject()
@@ -193,14 +161,12 @@ jobs:
                   if (!ok) s = "Ye app nahi mila";
                 } else if (a.equals("answer")) tm.acceptRingingCall();
                 else if (a.equals("end")) tm.endCall();
-                else if (a.equals("read")) s = Notif.msgs.isEmpty() ? "Koi naya message nahi" : String.join(". ", Notif.msgs);
                 else if (a.equals("call")) {
                   String num = number(n);
                   if (num == null) s = "Contact nahi mila";
                   else startActivity(new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 } else if (a.equals("whatsapp")) {
-                  if (Notif.reply(n, t)) s = "Reply bhej diya";
-                  else {
+                  {
                     String num = number(n);
                     if (num == null) s = "Contact nahi mila";
                     else {
@@ -240,7 +206,10 @@ jobs:
             public void onCreate(Bundle s) {
               super.onCreate(s); p = getSharedPreferences("j", 0);
               LinearLayout r = new LinearLayout(this); r.setOrientation(1); r.setPadding(40, 80, 40, 40); r.setBackgroundColor(0xFF020B1A);
-              clock = tv(r, 52, 0xFF00E5FF); date = tv(r, 18, 0xFFFFFFFF); weather = tv(r, 18, 0xFF80D8FF);
+              FrameLayout f = new FrameLayout(this); f.addView(new Holo(this), -1, -1);
+              clock = new TextView(this); clock.setTextSize(24); clock.setTextColor(0xFF00E5FF); clock.setGravity(17);
+              clock.setShadowLayer(25, 0, 0, 0xFF00E5FF); f.addView(clock, -1, -1);
+              r.addView(f, new LinearLayout.LayoutParams(-1, (int)(260 * getResources().getDisplayMetrics().density))); date = tv(r, 18, 0xFFFFFFFF); weather = tv(r, 18, 0xFF80D8FF);
               ScrollView sv = new ScrollView(this); chat = new TextView(this); chat.setTextColor(0xFFB3E5FC); chat.setTextSize(16);
               sv.addView(chat); r.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
               EditText in = new EditText(this); in.setHint("Type karo..."); in.setTextColor(-1); in.setHintTextColor(0xFF5577AA); r.addView(in);
@@ -248,7 +217,7 @@ jobs:
               button(r, "API KEY / CITY", v -> setup());
               button(r, "PERMISSIONS", v -> {
                 if (!Settings.canDrawOverlays(this)) startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
-                else startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+                else Toast.makeText(this, "Permission on hai", 0).show();
               });
               setContentView(r);
               requestPermissions(new String[]{"android.permission.RECORD_AUDIO", "android.permission.CALL_PHONE",
@@ -266,6 +235,21 @@ jobs:
             protected void onResume() { super.onResume(); start(); }
             void start() {
               if (checkSelfPermission("android.permission.RECORD_AUDIO") == 0) startForegroundService(new Intent(this, Svc.class));
+            }
+            static class Holo extends View {
+              android.graphics.Paint q = new android.graphics.Paint(1); float a;
+              Holo(Context c) { super(c); q.setStyle(android.graphics.Paint.Style.STROKE); }
+              protected void onDraw(android.graphics.Canvas c) {
+                float x = getWidth() / 2f, y = getHeight() / 2f, m = Math.min(x, y) - 20;
+                for (int i = 0; i < 4; i++) {
+                  float rad = m * (1 - i * 0.11f), dir = i % 2 == 0 ? 1 : -1;
+                  q.setStrokeWidth(i == 1 ? 14 : 4); q.setColor(i == 2 ? 0xFF2979FF : 0xFF00E5FF);
+                  q.setAlpha(255 - i * 40);
+                  for (int k = 0; k < 3; k++) c.drawArc(x - rad, y - rad, x + rad, y + rad, a * dir * (i + 1) + k * 120, 50 + i * 15, false, q);
+                }
+                q.setStrokeWidth(2); q.setAlpha(90); c.drawCircle(x, y, m * (0.55f + 0.03f * (float) Math.sin(a / 15)), q);
+                a += 0.6f; postInvalidateDelayed(30);
+              }
             }
             void setup() {
               LinearLayout r = new LinearLayout(this); r.setOrientation(1);
