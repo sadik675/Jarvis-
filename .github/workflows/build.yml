@@ -38,6 +38,7 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
               <queries>
                   <intent>
                       <action android:name="android.intent.action.MAIN" />
@@ -77,6 +78,16 @@ jobs:
           import java.util.ArrayList;
           import java.util.Date;
           import java.util.Locale;
+          import android.app.AlertDialog;
+          import android.content.SharedPreferences;
+          import android.widget.EditText;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.Scanner;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
 
           public class MainActivity extends Activity {
               private TextView out;
@@ -98,6 +109,10 @@ jobs:
                   mic.setOnClickListener(v -> listen());
                   box.addView(out);
                   box.addView(mic);
+                  Button key = new Button(this);
+                  key.setText("API Key");
+                  key.setOnClickListener(v -> askKey());
+                  box.addView(key);
                   setContentView(box);
                   tts = new TextToSpeech(this, s -> {
                       if (s == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("en", "IN"));
@@ -139,8 +154,89 @@ jobs:
                   } else if (t.contains("open") || t.contains("kholo")) {
                       open(t.replace("open", "").replace("kholo", "").replace(" ", ""));
                   } else {
-                      say("Ye command abhi nahi aati: " + t);
+                      askGemini(t);
                   }
+              }
+
+              private SharedPreferences prefs() {
+                  return getSharedPreferences("jarvis", MODE_PRIVATE);
+              }
+
+              private void askKey() {
+                  EditText input = new EditText(this);
+                  input.setHint("Gemini API key yahan paste karo");
+                  new AlertDialog.Builder(this)
+                          .setTitle("API Key")
+                          .setView(input)
+                          .setPositiveButton("Save", (d, w) -> {
+                              prefs().edit().putString("key",
+                                      input.getText().toString().trim()).apply();
+                              say("Key save ho gayi");
+                          })
+                          .show();
+              }
+
+              private static JSONObject part(String role, String text) throws Exception {
+                  return new JSONObject().put("role", role).put("parts",
+                          new JSONArray().put(new JSONObject().put("text", text)));
+              }
+
+              private void askGemini(String question) {
+                  String key = prefs().getString("key", "");
+                  if (key.isEmpty()) {
+                      say("Pehle API Key button dabakar key daalo");
+                      return;
+                  }
+                  out.setText("Soch raha hoon...");
+                  new Thread(() -> {
+                      String answer;
+                      try {
+                          JSONArray old = new JSONArray(prefs().getString("memory", "[]"));
+                          JSONArray talk = new JSONArray();
+                          for (int i = Math.max(0, old.length() - 20); i < old.length(); i++) {
+                              talk.put(old.get(i));
+                          }
+                          talk.put(part("user", question));
+                          JSONObject rule = new JSONObject().put("parts", new JSONArray().put(
+                                  new JSONObject().put("text", "You are Jarvis. Reply in short "
+                                          + "Hinglish using English letters. No markdown.")));
+                          JSONObject body = new JSONObject()
+                                  .put("system_instruction", rule)
+                                  .put("contents", talk);
+                          HttpURLConnection c = (HttpURLConnection) new URL(
+                                  "https://generativelanguage.googleapis.com/v1beta/models/"
+                                  + "gemini-flash-latest:generateContent").openConnection();
+                          c.setRequestMethod("POST");
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setRequestProperty("x-goog-api-key", key);
+                          c.setConnectTimeout(15000);
+                          c.setReadTimeout(30000);
+                          c.setDoOutput(true);
+                          try (OutputStream o = c.getOutputStream()) {
+                              o.write(body.toString().getBytes("UTF-8"));
+                          }
+                          int code = c.getResponseCode();
+                          if (code == 200) {
+                              try (InputStream in = c.getInputStream();
+                                   Scanner sc = new Scanner(in, "UTF-8")) {
+                                  answer = new JSONObject(sc.useDelimiter("\\A").next())
+                                          .getJSONArray("candidates").getJSONObject(0)
+                                          .getJSONObject("content").getJSONArray("parts")
+                                          .getJSONObject(0).getString("text");
+                              }
+                              talk.put(part("model", answer));
+                              prefs().edit().putString("memory", talk.toString()).apply();
+                          } else {
+                              answer = "Gemini error " + code;
+                          }
+                      } catch (Exception e) {
+                          answer = "Jawab nahi mila. Internet check karo";
+                      }
+                      String result = answer;
+                      runOnUiThread(() -> {
+                          if (!isDestroyed()) say(result);
+                      });
+                  }).start();
               }
 
               private void open(String name) {
@@ -200,3 +296,4 @@ jobs:
         with:
           name: jarvis-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          
