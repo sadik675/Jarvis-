@@ -11,6 +11,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - uses: actions/cache@v4
+        with:
+          path: ~/jarvis.keystore
+          key: jarvis-keystore-v1
+      - name: Signing key
+        run: |
+          test -f ~/jarvis.keystore || keytool -genkeypair -keystore ~/jarvis.keystore -storepass android -keypass android -alias jarvis -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Jarvis"
       - name: Write project
         run: |
           mkdir -p app/src/main/java/com/jarvis/app
@@ -26,6 +33,14 @@ jobs:
           android {
               namespace 'com.jarvis.app'
               compileSdk 34
+              signingConfigs {
+                  debug {
+                      storeFile file(System.getenv('HOME') + '/jarvis.keystore')
+                      storePassword 'android'
+                      keyAlias 'jarvis'
+                      keyPassword 'android'
+                  }
+              }
               defaultConfig {
                   applicationId 'com.jarvis.app'
                   minSdk 24
@@ -61,6 +76,11 @@ jobs:
           package com.jarvis.app;
 
           import android.app.Activity;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.widget.ScrollView;
+          import android.widget.TextClock;
+          import java.net.URLEncoder;
           import android.content.Intent;
           import android.content.pm.PackageManager;
           import android.content.pm.ResolveInfo;
@@ -77,6 +97,7 @@ jobs:
           import java.text.SimpleDateFormat;
           import java.util.ArrayList;
           import java.util.Date;
+          import java.util.Calendar;
           import java.util.Locale;
           import android.app.AlertDialog;
           import android.content.SharedPreferences;
@@ -91,27 +112,93 @@ jobs:
 
           public class MainActivity extends Activity {
               private TextView out;
+                  private TextView info;
               private TextToSpeech tts;
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  int bg = Color.rgb(5, 10, 24);
+                  int cyan = Color.rgb(0, 229, 255);
+                  float dp = getResources().getDisplayMetrics().density;
+                  getWindow().setStatusBarColor(bg);
+                  getWindow().setNavigationBarColor(bg);
+
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
-                  box.setGravity(Gravity.CENTER);
+                  box.setGravity(Gravity.CENTER_HORIZONTAL);
+                  box.setBackgroundColor(bg);
+                  box.setPadding((int) (24 * dp), (int) (48 * dp), (int) (24 * dp), (int) (32 * dp));
+
+                  TextView title = new TextView(this);
+                  title.setText("J A R V I S");
+                  title.setTextSize(34);
+                  title.setTextColor(cyan);
+                  title.setGravity(Gravity.CENTER);
+                  title.setShadowLayer(30, 0, 0, cyan);
+                  title.setPadding(20, 20, 20, 20);
+
+                  TextClock clock = new TextClock(this);
+                  clock.setFormat12Hour("h:mm a");
+                  clock.setFormat24Hour("HH:mm");
+                  clock.setTextSize(46);
+                  clock.setTextColor(Color.WHITE);
+                  clock.setGravity(Gravity.CENTER);
+
+                  TextClock date = new TextClock(this);
+                  date.setFormat12Hour("EEEE, d MMMM yyyy");
+                  date.setFormat24Hour("EEEE, d MMMM yyyy");
+                  date.setTextSize(16);
+                  date.setTextColor(Color.LTGRAY);
+                  date.setGravity(Gravity.CENTER);
+
+                  info = new TextView(this);
+                  info.setTextSize(18);
+                  info.setTextColor(cyan);
+                  info.setGravity(Gravity.CENTER);
+                  info.setPadding(20, 30, 20, 30);
+
                   out = new TextView(this);
                   out.setTextSize(22);
+                  out.setTextColor(Color.WHITE);
                   out.setGravity(Gravity.CENTER);
-                  out.setPadding(40, 40, 40, 80);
                   out.setText("Jarvis ready");
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setFillViewport(true);
+                  scroll.addView(out);
+
+                  GradientDrawable circle = new GradientDrawable();
+                  circle.setShape(GradientDrawable.OVAL);
+                  circle.setColor(Color.rgb(10, 35, 60));
+                  circle.setStroke((int) (4 * dp), cyan);
                   Button mic = new Button(this);
-                  mic.setText("Bolo");
+                  mic.setText("BOLO");
+                  mic.setTextSize(24);
+                  mic.setTextColor(cyan);
+                  mic.setBackground(circle);
                   mic.setOnClickListener(v -> listen());
-                  box.addView(out);
-                  box.addView(mic);
+
                   Button key = new Button(this);
                   key.setText("API Key");
+                  key.setTextColor(Color.GRAY);
+                  key.setBackgroundColor(Color.TRANSPARENT);
                   key.setOnClickListener(v -> askKey());
+
+                  Button city = new Button(this);
+                  city.setText("Shehar");
+                  city.setTextColor(Color.GRAY);
+                  city.setBackgroundColor(Color.TRANSPARENT);
+                  city.setOnClickListener(v -> askCity());
+
+                  box.addView(title);
+                  box.addView(clock);
+                  box.addView(date);
+                  box.addView(info);
+                  box.addView(scroll, new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+                  box.addView(mic, new LinearLayout.LayoutParams(
+                          (int) (140 * dp), (int) (140 * dp)));
+                  box.addView(city);
                   box.addView(key);
                   setContentView(box);
                   tts = new TextToSpeech(this, s -> {
@@ -140,6 +227,21 @@ jobs:
               }
 
               private void handle(String t) {
+                  if (t.contains("yaad rakh") || t.startsWith("remember")) {
+                      prefs().edit().putString("facts",
+                              prefs().getString("facts", "") + "- " + t + "\n").apply();
+                      say("Theek hai dost, yaad rakhunga");
+                      return;
+                  }
+                  if (t.contains("sab bhool ja")) {
+                      prefs().edit().remove("facts").remove("memory").apply();
+                      say("Theek hai, sab bhool gaya");
+                      return;
+                  }
+                  if (t.split(" ").length > 5) {
+                      askGemini(t);
+                      return;
+                  }
                   if (t.contains("torch")) {
                       torch(!(t.contains("off") || t.contains("band")));
                   } else if (t.contains("battery")) {
@@ -156,6 +258,79 @@ jobs:
                   } else {
                       askGemini(t);
                   }
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  showWeather();
+              }
+
+              private void askCity() {
+                  EditText input = new EditText(this);
+                  input.setHint("Shehar ka naam, jaise Delhi");
+                  new AlertDialog.Builder(this)
+                          .setTitle("Mausam ke liye shehar")
+                          .setView(input)
+                          .setPositiveButton("Save", (d, w) -> {
+                              prefs().edit().putString("city",
+                                      input.getText().toString().trim()).apply();
+                              showWeather();
+                          })
+                          .show();
+              }
+
+              private static JSONObject getJson(String address) throws Exception {
+                  HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+                  c.setConnectTimeout(15000);
+                  c.setReadTimeout(15000);
+                  try (InputStream in = c.getInputStream();
+                       Scanner sc = new Scanner(in, "UTF-8")) {
+                      return new JSONObject(sc.useDelimiter("\\A").next());
+                  }
+              }
+
+              private void showWeather() {
+                  BatteryManager b = (BatteryManager) getSystemService(BATTERY_SERVICE);
+                  String battery = "Hafta " + Calendar.getInstance().get(Calendar.WEEK_OF_YEAR)
+                          + "  |  Battery " + b.getIntProperty(
+                          BatteryManager.BATTERY_PROPERTY_CAPACITY) + "%";
+                  String city = prefs().getString("city", "");
+                  if (city.isEmpty()) {
+                      info.setText("Mausam ke liye Shehar button dabao\n" + battery);
+                      return;
+                  }
+                  info.setText("Mausam aa raha hai...\n" + battery);
+                  new Thread(() -> {
+                      String text;
+                      try {
+                          JSONObject place = getJson(
+                                  "https://geocoding-api.open-meteo.com/v1/search?count=1&name="
+                                  + URLEncoder.encode(city, "UTF-8"))
+                                  .getJSONArray("results").getJSONObject(0);
+                          JSONObject now = getJson(
+                                  "https://api.open-meteo.com/v1/forecast?latitude="
+                                  + place.getDouble("latitude") + "&longitude="
+                                  + place.getDouble("longitude")
+                                  + "&current=temperature_2m,weather_code")
+                                  .getJSONObject("current");
+                          int code = now.getInt("weather_code");
+                          String sky = code == 0 ? "Saaf aasman"
+                                  : code <= 3 ? "Badal"
+                                  : code <= 48 ? "Kohra"
+                                  : code <= 67 ? "Baarish"
+                                  : code <= 77 ? "Barf"
+                                  : code <= 82 ? "Baarish"
+                                  : code <= 86 ? "Barf" : "Toofan";
+                          text = place.getString("name") + ": "
+                                  + Math.round(now.getDouble("temperature_2m"))
+                                  + "\u00b0C, " + sky;
+                      } catch (Exception e) {
+                          text = "Mausam nahi mila";
+                      }
+                      String result = text + "\n" + battery;
+                      runOnUiThread(() -> info.setText(result));
+                  }).start();
               }
 
               private SharedPreferences prefs() {
@@ -193,41 +368,60 @@ jobs:
                       try {
                           JSONArray old = new JSONArray(prefs().getString("memory", "[]"));
                           JSONArray talk = new JSONArray();
-                          for (int i = Math.max(0, old.length() - 20); i < old.length(); i++) {
+                          for (int i = Math.max(0, old.length() - 200); i < old.length(); i++) {
                               talk.put(old.get(i));
                           }
                           talk.put(part("user", question));
+                          JSONArray recent = new JSONArray();
+                          int from = Math.max(0, talk.length() - 41);
+                          if (from % 2 == 1) from++;
+                          for (int i = from; i < talk.length(); i++) {
+                              recent.put(talk.get(i));
+                          }
+                          String persona = "You are Jarvis, an AI who chats like a warm, "
+                                  + "casual friend. Speak short, natural Hinglish in English "
+                                  + "letters. Be interested and playful, but stay honest: "
+                                  + "disagree kindly when needed, and never claim to be human. "
+                                  + "No markdown. Now: " + new Date()
+                                  + ". Things the user asked you to remember:\n"
+                                  + prefs().getString("facts", "");
                           JSONObject rule = new JSONObject().put("parts", new JSONArray().put(
-                                  new JSONObject().put("text", "You are Jarvis. Reply in short "
-                                          + "Hinglish using English letters. No markdown.")));
+                                  new JSONObject().put("text", persona)));
                           JSONObject body = new JSONObject()
                                   .put("system_instruction", rule)
-                                  .put("contents", talk);
-                          HttpURLConnection c = (HttpURLConnection) new URL(
-                                  "https://generativelanguage.googleapis.com/v1beta/models/"
-                                  + "gemini-flash-latest:generateContent").openConnection();
-                          c.setRequestMethod("POST");
-                          c.setRequestProperty("Content-Type", "application/json");
-                          c.setRequestProperty("x-goog-api-key", key);
-                          c.setConnectTimeout(15000);
-                          c.setReadTimeout(30000);
-                          c.setDoOutput(true);
-                          try (OutputStream o = c.getOutputStream()) {
-                              o.write(body.toString().getBytes("UTF-8"));
-                          }
-                          int code = c.getResponseCode();
-                          if (code == 200) {
-                              try (InputStream in = c.getInputStream();
-                                   Scanner sc = new Scanner(in, "UTF-8")) {
-                                  answer = new JSONObject(sc.useDelimiter("\\A").next())
-                                          .getJSONArray("candidates").getJSONObject(0)
-                                          .getJSONObject("content").getJSONArray("parts")
-                                          .getJSONObject(0).getString("text");
+                                  .put("contents", recent);
+                          int code = 0;
+                          answer = "";
+                          String[] models = {"gemini-flash-latest", "gemini-3.5-flash-lite"};
+                          for (String model : models) {
+                              HttpURLConnection c = (HttpURLConnection) new URL(
+                                      "https://generativelanguage.googleapis.com/v1beta/models/"
+                                      + model + ":generateContent").openConnection();
+                              c.setRequestMethod("POST");
+                              c.setRequestProperty("Content-Type", "application/json");
+                              c.setRequestProperty("x-goog-api-key", key);
+                              c.setConnectTimeout(15000);
+                              c.setReadTimeout(30000);
+                              c.setDoOutput(true);
+                              try (OutputStream o = c.getOutputStream()) {
+                                  o.write(body.toString().getBytes("UTF-8"));
                               }
-                              talk.put(part("model", answer));
-                              prefs().edit().putString("memory", talk.toString()).apply();
-                          } else {
-                              answer = "Gemini error " + code;
+                              code = c.getResponseCode();
+                              if (code == 200) {
+                                  try (InputStream in = c.getInputStream();
+                                       Scanner sc = new Scanner(in, "UTF-8")) {
+                                      answer = new JSONObject(sc.useDelimiter("\\A").next())
+                                              .getJSONArray("candidates").getJSONObject(0)
+                                              .getJSONObject("content").getJSONArray("parts")
+                                              .getJSONObject(0).getString("text");
+                                  }
+                                  talk.put(part("model", answer));
+                                  prefs().edit().putString("memory", talk.toString()).apply();
+                                  break;
+                              } else {
+                                  answer = "Gemini error " + code;
+                              }
+                              if (code != 503 && code != 429) break;
                           }
                       } catch (Exception e) {
                           answer = "Jawab nahi mila. Internet check karo";
