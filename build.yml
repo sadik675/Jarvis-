@@ -1,0 +1,383 @@
+name: Build Jarvis APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - uses: actions/cache@v4
+        with: {path: ~/.android/debug.keystore, key: jarvis-key-1}
+      - name: Make project
+        run: |
+          D=app/src/main/java/com/jarvis/ai
+          mkdir -p $D
+          echo 'android.useAndroidX=true' > gradle.properties
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.jarvis.ai'
+            compileSdk 34
+            defaultConfig { applicationId 'com.jarvis.ai'; minSdk 29; targetSdk 34; versionCode 7; versionName '6' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.CALL_PHONE"/>
+            <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS"/>
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+            <queries>
+              <intent><action android:name="android.intent.action.MAIN"/></intent>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+            </queries>
+            <application android:label="Jarvis">
+              <activity android:name=".Main" android:exported="true" android:launchMode="singleTop">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+              <service android:name=".Svc" android:foregroundServiceType="microphone" android:exported="false"/>
+            </application>
+          </manifest>
+          EOF
+          cat > $D/Svc.java <<'EOF'
+          package com.jarvis.ai;
+          import android.app.*; import android.content.*; import android.content.pm.*; import android.database.Cursor;
+          import android.net.Uri; import android.os.*; import android.speech.*; import android.speech.tts.*;
+          import android.provider.ContactsContract.CommonDataKinds.Phone; import android.telecom.TelecomManager;
+          import android.hardware.camera2.CameraManager; import android.media.AudioManager; import android.view.KeyEvent; import android.provider.Settings; import android.provider.AlarmClock; import java.net.URLEncoder;
+          import android.graphics.Bitmap; import android.graphics.ImageDecoder; import android.provider.MediaStore; import android.util.Base64;
+          import java.io.*; import java.net.*; import java.util.*; import org.json.*;
+          public class Svc extends Service {
+            static String status = ""; static Svc me; static String log = "Jarvis ready. Bolo \"Jarvis\"...";
+            Handler h = new Handler(Looper.getMainLooper()); SpeechRecognizer sr; TextToSpeech tts;
+            SharedPreferences p; boolean speaking; long awake;
+            public IBinder onBind(Intent i) { return null; }
+            public void onCreate() {
+              me = this; p = getSharedPreferences("j", 0);
+              getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("j", "Jarvis", 2));
+              startForeground(1, new Notification.Builder(this, "j").setContentTitle("Jarvis sun raha hai")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now).build());
+              tts = new TextToSpeech(this, s -> {
+                tts.setLanguage(new Locale("hi", "IN")); tts.setPitch(0.85f);
+                try { for (Voice v : tts.getVoices()) if (v.getName().startsWith("hi-in-x-hid") || v.getName().startsWith("hi-in-x-hie")) { tts.setVoice(v); break; } } catch (Exception e) {}
+              });
+              tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                public void onStart(String i) {}
+                public void onDone(String i) { speaking = false; h.post(() -> listen()); }
+                public void onError(String i) { onDone(i); }
+              });
+              sr = SpeechRecognizer.createSpeechRecognizer(this);
+              sr.setRecognitionListener(new RecognitionListener() {
+                public void onResults(Bundle b) {
+                  ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                  if (r != null && !r.isEmpty()) { status = "Suna: " + r.get(0); heard(r.get(0)); }
+                  again();
+                }
+                public void onError(int e) {
+                  if (e != 6 && e != 7) status = "Mic error code: " + e;
+                  if (e == 5 || e == 8 || e == 11) { sr.destroy(); sr = SpeechRecognizer.createSpeechRecognizer(Svc.this); sr.setRecognitionListener(this); }
+                  again();
+                }
+                public void onReadyForSpeech(Bundle b) { status = "Sun raha hoon..."; } public void onBeginningOfSpeech() {}
+                public void onRmsChanged(float v) {} public void onBufferReceived(byte[] b) {}
+                public void onEndOfSpeech() {} public void onPartialResults(Bundle b) {}
+                public void onEvent(int t, Bundle b) {}
+              });
+              listen();
+              h.postDelayed(new Runnable() { public void run() {
+                int hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+                if (hr >= 9 && hr <= 21) ask("(Khud se ek chhota, kaam ka suggestion do)");
+                h.postDelayed(this, 3 * 3600000L);
+              }}, 3 * 3600000L);
+            }
+            void again() { h.removeCallbacks(listener); h.postDelayed(listener, 700); }
+            Runnable listener = () -> listen();
+            void listen() {
+              if (speaking) return;
+              sr.cancel();
+              sr.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, "free_form")
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN"));
+            }
+            void heard(String s) {
+              String l = s.toLowerCase();
+              boolean named = l.contains("jarvis");
+              if (!named && System.currentTimeMillis() > awake) return;
+              String q = l.replace("jarvis", "").trim();
+              if (q.isEmpty() || q.equals("utho")) { awake = System.currentTimeMillis() + 15000; say("Haan bhai, bolo"); }
+              else ask(q);
+            }
+            void wake() { awake = System.currentTimeMillis() + 15000; status = "Bolo..."; listen(); }
+            void say(String s) {
+              log += "\nJarvis: " + s; speaking = true; sr.cancel();
+              tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "u");
+            }
+            static String http(String url, String body, String key) throws Exception {
+              HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+              c.setConnectTimeout(15000); c.setReadTimeout(30000);
+              if (body != null) {
+                c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/json");
+                c.setRequestProperty("x-goog-api-key", key);
+                c.getOutputStream().write(body.getBytes("UTF-8"));
+              }
+              try (Scanner s = new Scanner(c.getInputStream(), "UTF-8")) { return s.useDelimiter("\\A").next(); }
+            }
+            void ask(String q) { ask(q, null); }
+            void ask(String q, Uri src) {
+              log += "\nAap: " + q;
+              new Thread(() -> {
+                try {
+                  String mem = p.getString("mem", ""), hist = p.getString("hist", "");
+                  String sys = "Tum Jarvis ho, 25 saal ke ladke jaise, user ke best friend. Chhota Hinglish jawab do, kabhi kabhi khud suggestion do. "
+                    + "Sirf JSON do: {\"say\":\"\",\"action\":\"none|open|close|call|answer|end|whatsapp|image|torch|volume|music|wifi|bluetooth|brightness|navigate|alarm|note|briefing|camera\",\"name\":\"\",\"text\":\"\",\"remember\":\"\"}. "
+                    + "name = app ya contact. image action mein text = photo ka English description. remember = user ke baare mein nayi yaad rakhne wali baat. Action sirf user ke kehne par. torch text=on/off. volume text=up/down. music text=play/next/previous. navigate name=jagah. alarm (reminder bhi) text=HH:MM 24 ghante, name=kaam. note (kharcha, zaroori baat) text=likhne wali baat. Translation, padhai, hisaab, message likhna: say mein poora jawab.\n"
+                    + "Time: " + new Date() + "\nNotes: " + p.getString("notes", "") + "\nYaadein: " + mem + "\nPichli baat: " + hist;
+                  JSONObject body = new JSONObject()
+                    .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys))))
+                    .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", parts(q, src))))
+                    .put("generationConfig", new JSONObject().put("responseMimeType", "application/json"));
+                  String res = http("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", body.toString(), p.getString("key", ""));
+                  JSONObject o = new JSONObject(new JSONObject(res).getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text"));
+                  String r = o.optString("remember"), h2 = hist + "\nU: " + q + "\nJ: " + o.optString("say");
+                  p.edit().putString("mem", r.isEmpty() ? mem : mem + "; " + r)
+                    .putString("hist", h2.substring(Math.max(0, h2.length() - 3000))).apply();
+                  h.post(() -> act(o));
+                } catch (Exception e) { h.post(() -> say("Error aaya. Internet aur API key check karo.")); }
+              }).start();
+            }
+            JSONArray parts(String text, Uri src) throws Exception {
+              JSONArray a = new JSONArray().put(new JSONObject().put("text", text));
+              if (src != null) {
+                Bitmap b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), src), (d, i, z) -> {
+                  d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                  int big = Math.max(i.getSize().getWidth(), i.getSize().getHeight());
+                  if (big > 1536) d.setTargetSampleSize(big / 1536 + 1);
+                });
+                ByteArrayOutputStream o = new ByteArrayOutputStream(); b.compress(Bitmap.CompressFormat.JPEG, 90, o);
+                a.put(new JSONObject().put("inlineData", new JSONObject().put("mimeType", "image/jpeg").put("data", Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP))));
+              }
+              return a;
+            }
+            void go(Intent i) { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+            void briefing() {
+              new Thread(() -> {
+                String news = "", sky = "";
+                try {
+                  java.util.regex.Matcher m = java.util.regex.Pattern.compile("<item><title>(.*?)</title>").matcher(http("https://news.google.com/rss?hl=hi&gl=IN&ceid=IN:hi", null, null));
+                  for (int i = 0; i < 4 && m.find(); i++) news += m.group(1) + "; ";
+                  JSONObject g = new JSONObject(http("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + URLEncoder.encode(p.getString("city", "Delhi"), "UTF-8"), null, null)).getJSONArray("results").getJSONObject(0);
+                  sky = new JSONObject(http("https://api.open-meteo.com/v1/forecast?current=temperature_2m,precipitation&latitude=" + g.getDouble("latitude") + "&longitude=" + g.getDouble("longitude"), null, null)).getString("current");
+                } catch (Exception e) {}
+                String q = "Meri briefing sunao: mausam, mere notes ke kaam aur khabrein. Action none. Mausam: " + sky + " Khabrein: " + news;
+                h.post(() -> ask(q));
+              }).start();
+            }
+            void act(JSONObject o) {
+              String a = o.optString("action"), n = o.optString("name").toLowerCase(), t = o.optString("text"), s = o.optString("say");
+              try {
+                TelecomManager tm = getSystemService(TelecomManager.class);
+                if (a.equals("open")) {
+                  PackageManager pm = getPackageManager(); boolean ok = false;
+                  for (ResolveInfo i : pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0))
+                    if (!n.isEmpty() && i.loadLabel(pm).toString().toLowerCase().contains(n)) {
+                      startActivity(pm.getLaunchIntentForPackage(i.activityInfo.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); ok = true; break;
+                    }
+                  if (!ok) s = "Ye app nahi mila";
+                } else if (a.equals("close")) { startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); s = "Home screen par aa gaya"; }
+                else if (a.equals("image")) { img(t, null); return; }
+                else if (a.equals("torch")) { CameraManager cm = getSystemService(CameraManager.class); cm.setTorchMode(cm.getCameraIdList()[0], !t.equals("off")); }
+                else if (a.equals("volume")) getSystemService(AudioManager.class).adjustStreamVolume(3, t.equals("down") ? -1 : 1, 1);
+                else if (a.equals("music")) {
+                  int key = t.equals("next") ? 87 : t.equals("previous") ? 88 : 85;
+                  AudioManager am = getSystemService(AudioManager.class);
+                  am.dispatchMediaKeyEvent(new KeyEvent(0, key)); am.dispatchMediaKeyEvent(new KeyEvent(1, key));
+                }
+                else if (a.equals("wifi")) go(new Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY));
+                else if (a.equals("bluetooth")) go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS));
+                else if (a.equals("brightness")) go(new Intent(Settings.ACTION_DISPLAY_SETTINGS));
+                else if (a.equals("navigate")) go(new Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(n))));
+                else if (a.equals("alarm")) {
+                  String[] x = t.split(":");
+                  go(new Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(x[0].trim()))
+                    .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(x[1].trim())).putExtra(AlarmClock.EXTRA_MESSAGE, n).putExtra(AlarmClock.EXTRA_SKIP_UI, true));
+                }
+                else if (a.equals("note")) p.edit().putString("notes", p.getString("notes", "") + "\n" + new Date() + ": " + t).apply();
+                else if (a.equals("briefing")) { briefing(); return; }
+                else if (a.equals("camera")) go(new Intent(this, Main.class).putExtra("cam", true));
+                else if (a.equals("answer")) tm.acceptRingingCall();
+                else if (a.equals("end")) tm.endCall();
+                else if (a.equals("call")) {
+                  String num = number(n);
+                  if (num == null) s = "Contact nahi mila";
+                  else startActivity(new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } else if (a.equals("whatsapp")) {
+                  {
+                    String num = number(n);
+                    if (num == null) s = "Contact nahi mila";
+                    else {
+                      num = num.replaceAll("[^0-9+]", "");
+                      if (num.startsWith("0")) num = "91" + num.substring(1);
+                      else if (num.length() == 10) num = "91" + num;
+                      startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + num.replace("+", "") + "?text=" + Uri.encode(t))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      s = "Message likh diya, send dabao";
+                    }
+                  }
+                }
+              } catch (Exception e) { s = "Ye nahi ho paya, permission check karo"; }
+              say(s);
+            }
+            void img(String prompt, Uri src) {
+              say("Ek minute, photo par kaam kar raha hoon");
+              new Thread(() -> {
+                try {
+                  JSONArray in = parts(prompt, src);
+                  String res = http("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-image:generateContent",
+                    new JSONObject().put("contents", new JSONArray().put(new JSONObject().put("parts", in))).toString(), p.getString("key", ""));
+                  JSONArray out = new JSONObject(res).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+                  JSONObject pic = null;
+                  for (int k = 0; k < out.length(); k++) if (out.getJSONObject(k).has("inlineData")) pic = out.getJSONObject(k).getJSONObject("inlineData");
+                  ContentValues v = new ContentValues();
+                  v.put("_display_name", "jarvis_" + System.currentTimeMillis()); v.put("mime_type", pic.getString("mimeType")); v.put("relative_path", "Pictures/Jarvis");
+                  Uri u = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                  try (OutputStream os = getContentResolver().openOutputStream(u)) { os.write(Base64.decode(pic.getString("data"), Base64.DEFAULT)); }
+                  h.post(() -> {
+                    say("Photo gallery mein save ho gayi");
+                    startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(u, "image/*").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                  });
+                } catch (Exception e) { h.post(() -> say("Photo nahi bani. Photo ke liye paid API key chahiye.")); }
+              }).start();
+            }
+            String number(String name) {
+              if (name.isEmpty()) return null;
+              try (Cursor c = getContentResolver().query(Phone.CONTENT_URI, new String[]{Phone.NUMBER},
+                  Phone.DISPLAY_NAME + " LIKE ?", new String[]{"%" + name + "%"}, null)) {
+                return c != null && c.moveToFirst() ? c.getString(0) : null;
+              }
+            }
+          }
+          EOF
+          cat > $D/Main.java <<'EOF'
+          package com.jarvis.ai;
+          import android.app.*; import android.content.*; import android.os.*; import android.net.Uri;
+          import android.provider.Settings; import android.widget.*; import android.view.View;
+          import java.net.URLEncoder; import java.text.SimpleDateFormat; import java.util.*; import org.json.*;
+          public class Main extends Activity {
+            Handler h = new Handler(); TextView clock, date, weather, chat; SharedPreferences p;
+            TextView tv(LinearLayout r, int size, int color) {
+              TextView t = new TextView(this); t.setTextSize(size); t.setTextColor(color); t.setGravity(17); r.addView(t); return t;
+            }
+            void button(LinearLayout r, String name, View.OnClickListener c) {
+              Button b = new Button(this); b.setText(name); b.setOnClickListener(c); r.addView(b);
+            }
+            public void onCreate(Bundle s) {
+              super.onCreate(s); p = getSharedPreferences("j", 0);
+              LinearLayout r = new LinearLayout(this); r.setOrientation(1); r.setPadding(40, 80, 40, 40); r.setBackgroundColor(0xFF020B1A);
+              FrameLayout f = new FrameLayout(this); f.addView(new Holo(this), -1, -1);
+              clock = new TextView(this); clock.setTextSize(24); clock.setTextColor(0xFF00E5FF); clock.setGravity(17);
+              clock.setShadowLayer(25, 0, 0, 0xFF00E5FF); f.addView(clock, -1, -1);
+              r.addView(f, new LinearLayout.LayoutParams(-1, (int)(260 * getResources().getDisplayMetrics().density))); date = tv(r, 18, 0xFFFFFFFF); weather = tv(r, 18, 0xFF80D8FF);
+              ScrollView sv = new ScrollView(this); chat = new TextView(this); chat.setTextColor(0xFFB3E5FC); chat.setTextSize(16);
+              sv.addView(chat); r.addView(sv, new LinearLayout.LayoutParams(-1, (int)(180 * getResources().getDisplayMetrics().density)));
+              EditText in = new EditText(this); in.setHint("Type karo..."); in.setTextColor(-1); in.setHintTextColor(0xFF5577AA); r.addView(in);
+              button(r, "SEND", v -> { if (Svc.me != null) { Svc.me.ask(in.getText().toString()); in.setText(""); } });
+              button(r, "BOLO", v -> { if (Svc.me != null) Svc.me.wake(); });
+              button(r, "PHOTO THIK KARO", v -> {
+                edit = in.getText().toString().trim();
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 2);
+              });
+              button(r, "CAMERA SE DEKHO", v -> { edit = in.getText().toString().trim(); camera(); });
+              button(r, "API KEY / CITY", v -> setup());
+              button(r, "PERMISSIONS", v -> {
+                if (!Settings.canDrawOverlays(this)) startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                else Toast.makeText(this, "Permission on hai", 0).show();
+              });
+              ScrollView page = new ScrollView(this); page.setFillViewport(true); page.setBackgroundColor(0xFF020B1A); page.addView(r);
+              setContentView(page);
+              if (getIntent().getBooleanExtra("cam", false)) camera();
+              requestPermissions(new String[]{"android.permission.RECORD_AUDIO", "android.permission.CALL_PHONE",
+                "android.permission.ANSWER_PHONE_CALLS", "android.permission.READ_CONTACTS", "android.permission.POST_NOTIFICATIONS"}, 1);
+              h.post(new Runnable() { public void run() {
+                Date d = new Date();
+                clock.setText(new SimpleDateFormat("hh:mm:ss a").format(d));
+                date.setText(new SimpleDateFormat("EEEE, dd MMMM yyyy  '• Week' w").format(d));
+                String now = Svc.log + "\n\n" + Svc.status;
+                if (!chat.getText().toString().equals(now)) { chat.setText(now); sv.post(() -> sv.fullScroll(130)); }
+                h.postDelayed(this, 1000);
+              }});
+              weather();
+            }
+            String edit = ""; Uri shot;
+            void camera() {
+              ContentValues v = new ContentValues(); v.put("mime_type", "image/jpeg");
+              shot = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+              startActivityForResult(new Intent("android.media.action.IMAGE_CAPTURE").putExtra("output", shot), 3);
+            }
+            protected void onNewIntent(Intent i) { super.onNewIntent(i); if (i.getBooleanExtra("cam", false)) camera(); }
+            protected void onActivityResult(int c, int res, Intent d) {
+              if (c == 3 && res == RESULT_OK && Svc.me != null)
+                Svc.me.ask(edit.isEmpty() ? "Is photo mein kya hai? Likha ho to padho" : edit, shot);
+              if (c == 2 && res == RESULT_OK && d != null && Svc.me != null)
+                Svc.me.img(edit.isEmpty() ? "Is photo ki quality, roshni aur sharpness sudharo, chehra mat badlo" : edit, d.getData());
+            }
+            public void onRequestPermissionsResult(int c, String[] n, int[] g) { start(); }
+            protected void onResume() { super.onResume(); start(); }
+            void start() {
+              if (checkSelfPermission("android.permission.RECORD_AUDIO") == 0) startForegroundService(new Intent(this, Svc.class));
+            }
+            static class Holo extends View {
+              android.graphics.Paint q = new android.graphics.Paint(1); float a;
+              Holo(Context c) { super(c); q.setStyle(android.graphics.Paint.Style.STROKE); }
+              protected void onDraw(android.graphics.Canvas c) {
+                float x = getWidth() / 2f, y = getHeight() / 2f, m = Math.min(x, y) - 20;
+                for (int i = 0; i < 4; i++) {
+                  float rad = m * (1 - i * 0.11f), dir = i % 2 == 0 ? 1 : -1;
+                  q.setStrokeWidth(i == 1 ? 14 : 4); q.setColor(i == 2 ? 0xFF2979FF : 0xFF00E5FF);
+                  q.setAlpha(255 - i * 40);
+                  for (int k = 0; k < 3; k++) c.drawArc(x - rad, y - rad, x + rad, y + rad, a * dir * (i + 1) + k * 120, 50 + i * 15, false, q);
+                }
+                q.setStrokeWidth(2); q.setAlpha(90); c.drawCircle(x, y, m * (0.55f + 0.03f * (float) Math.sin(a / 15)), q);
+                a += 0.6f; postInvalidateDelayed(30);
+              }
+            }
+            void setup() {
+              LinearLayout r = new LinearLayout(this); r.setOrientation(1);
+              EditText k = new EditText(this), c = new EditText(this);
+              k.setHint("Gemini API key"); k.setText(p.getString("key", "")); c.setHint("City"); c.setText(p.getString("city", "Delhi"));
+              r.addView(k); r.addView(c);
+              new AlertDialog.Builder(this).setView(r).setPositiveButton("SAVE", (d, w) -> {
+                p.edit().putString("key", k.getText().toString().trim()).putString("city", c.getText().toString().trim()).apply(); weather();
+              }).show();
+            }
+            void weather() {
+              String city = p.getString("city", "Delhi");
+              new Thread(() -> {
+                try {
+                  JSONObject g = new JSONObject(Svc.http("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + URLEncoder.encode(city, "UTF-8"), null, null))
+                    .getJSONArray("results").getJSONObject(0);
+                  JSONObject w = new JSONObject(Svc.http("https://api.open-meteo.com/v1/forecast?current=temperature_2m,relative_humidity_2m&latitude="
+                    + g.getDouble("latitude") + "&longitude=" + g.getDouble("longitude"), null, null)).getJSONObject("current");
+                  String t = city + "  " + w.getDouble("temperature_2m") + "°C  •  Humidity " + w.getInt("relative_humidity_2m") + "%";
+                  h.post(() -> weather.setText(t));
+                } catch (Exception e) { h.post(() -> weather.setText("Weather nahi mila")); }
+              }).start();
+            }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: Jarvis-APK, path: app/build/outputs/apk/debug/app-debug.apk}
