@@ -25,7 +25,7 @@ jobs:
           android {
             namespace 'com.jarvis.ai'
             compileSdk 34
-            defaultConfig { applicationId 'com.jarvis.ai'; minSdk 29; targetSdk 34; versionCode 8; versionName '7' }
+            defaultConfig { applicationId 'com.jarvis.ai'; minSdk 29; targetSdk 34; versionCode 9; versionName '8' }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -54,9 +54,6 @@ jobs:
                 <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
               </receiver>
               <service android:name=".Svc" android:foregroundServiceType="microphone" android:exported="false"/>
-              <service android:name=".Notes" android:label="Jarvis" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-                <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
-              </service>
             </application>
           </manifest>
           EOF
@@ -70,26 +67,6 @@ jobs:
               m.notify(2, new Notification.Builder(c, "b").setContentTitle("Jarvis chalu karne ke liye yahan dabao")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now).setAutoCancel(true)
                 .setContentIntent(PendingIntent.getActivity(c, 0, new Intent(c, Main.class), PendingIntent.FLAG_IMMUTABLE)).build());
-            }
-          }
-          EOF
-          cat > $D/Notes.java <<'EOF'
-          package com.jarvis.ai;
-          import android.service.notification.*; import android.app.Notification;
-          public class Notes extends NotificationListenerService {
-            static Notes me;
-            public void onListenerConnected() { me = this; }
-            public void onListenerDisconnected() { me = null; }
-            static String read() {
-              if (me == null) return "Pehle NOTIFICATION button se permission do";
-              String out = ""; int n = 0;
-              for (StatusBarNotification x : me.getActiveNotifications()) {
-                CharSequence t = x.getNotification().extras.getCharSequence(Notification.EXTRA_TITLE);
-                CharSequence m = x.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT);
-                if (x.isOngoing() || t == null || m == null) continue;
-                out += t + ": " + m + ". "; if (++n == 5) break;
-              }
-              return n == 0 ? "Koi nayi notification nahi hai" : out;
             }
           }
           EOF
@@ -189,7 +166,7 @@ jobs:
                 try {
                   String mem = p.getString("mem", ""), hist = p.getString("hist", "");
                   String sys = "Tum Jarvis ho, 25 saal ke ladke jaise, user ke best friend. Chhota Hinglish jawab do, kabhi kabhi khud suggestion do. "
-                    + "Sirf JSON do: {\"say\":\"\",\"action\":\"none|open|close|call|answer|end|whatsapp|image|torch|volume|music|wifi|bluetooth|brightness|navigate|alarm|note|notifications|briefing|camera\",\"name\":\"\",\"text\":\"\",\"remember\":\"\"}. "
+                    + "Sirf JSON do: {\"say\":\"\",\"action\":\"none|open|close|call|answer|end|whatsapp|image|torch|volume|music|wifi|bluetooth|brightness|navigate|alarm|note|briefing|camera\",\"name\":\"\",\"text\":\"\",\"remember\":\"\"}. "
                     + "name = app ya contact. image action mein text = photo ka English description. remember = user ke baare mein nayi yaad rakhne wali baat. Action sirf user ke kehne par. torch text=on/off. volume text=up/down. music text=play/next/previous. navigate name=jagah. alarm (reminder bhi) text=HH:MM 24 ghante, name=kaam. note (kharcha, zaroori baat) text=likhne wali baat. Translation, padhai, hisaab, message likhna: say mein poora jawab.\n"
                     + "Time: " + new Date() + "\nNotes: " + p.getString("notes", "") + "\nYaadein: " + mem + "\nPichli baat: " + hist;
                   JSONObject body = new JSONObject()
@@ -263,7 +240,6 @@ jobs:
                     .putExtra(AlarmClock.EXTRA_MINUTES, Integer.parseInt(x[1].trim())).putExtra(AlarmClock.EXTRA_MESSAGE, n).putExtra(AlarmClock.EXTRA_SKIP_UI, true));
                 }
                 else if (a.equals("note")) p.edit().putString("notes", p.getString("notes", "") + "\n" + new Date() + ": " + t).apply();
-                else if (a.equals("notifications")) s = Notes.read();
                 else if (a.equals("briefing")) { briefing(); return; }
                 else if (a.equals("camera")) go(new Intent(this, Main.class).putExtra("cam", true));
                 else if (a.equals("answer")) tm.acceptRingingCall();
@@ -351,7 +327,6 @@ jobs:
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 2);
               });
               button(r, "CAMERA SE DEKHO", v -> { edit = in.getText().toString().trim(); camera(); });
-              button(r, "NOTIFICATION", v -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
               button(r, "API KEY / CITY", v -> setup());
               button(r, "PERMISSIONS", v -> {
                 if (!Settings.canDrawOverlays(this)) startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
