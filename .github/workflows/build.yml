@@ -25,7 +25,7 @@ jobs:
           android {
             namespace 'com.jarvis.ai'
             compileSdk 34
-            defaultConfig { applicationId 'com.jarvis.ai'; minSdk 28; targetSdk 34; versionCode 4; versionName '3' }
+            defaultConfig { applicationId 'com.jarvis.ai'; minSdk 29; targetSdk 34; versionCode 5; versionName '4' }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -57,9 +57,10 @@ jobs:
           import android.app.*; import android.content.*; import android.content.pm.*; import android.database.Cursor;
           import android.net.Uri; import android.os.*; import android.speech.*; import android.speech.tts.*;
           import android.provider.ContactsContract.CommonDataKinds.Phone; import android.telecom.TelecomManager;
+          import android.graphics.Bitmap; import android.graphics.ImageDecoder; import android.provider.MediaStore; import android.util.Base64;
           import java.io.*; import java.net.*; import java.util.*; import org.json.*;
           public class Svc extends Service {
-            static Svc me; static String log = "Jarvis ready. Bolo \"Jarvis\"...";
+            static String status = ""; static Svc me; static String log = "Jarvis ready. Bolo \"Jarvis\"...";
             Handler h = new Handler(Looper.getMainLooper()); SpeechRecognizer sr; TextToSpeech tts;
             SharedPreferences p; boolean speaking; long awake;
             public IBinder onBind(Intent i) { return null; }
@@ -68,7 +69,10 @@ jobs:
               getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("j", "Jarvis", 2));
               startForeground(1, new Notification.Builder(this, "j").setContentTitle("Jarvis sun raha hai")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now).build());
-              tts = new TextToSpeech(this, s -> tts.setLanguage(new Locale("hi", "IN")));
+              tts = new TextToSpeech(this, s -> {
+                tts.setLanguage(new Locale("hi", "IN")); tts.setPitch(0.85f);
+                try { for (Voice v : tts.getVoices()) if (v.getName().startsWith("hi-in-x-hid") || v.getName().startsWith("hi-in-x-hie")) { tts.setVoice(v); break; } } catch (Exception e) {}
+              });
               tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 public void onStart(String i) {}
                 public void onDone(String i) { speaking = false; h.post(() -> listen()); }
@@ -78,11 +82,15 @@ jobs:
               sr.setRecognitionListener(new RecognitionListener() {
                 public void onResults(Bundle b) {
                   ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                  if (r != null && !r.isEmpty()) heard(r.get(0));
+                  if (r != null && !r.isEmpty()) { status = "Suna: " + r.get(0); heard(r.get(0)); }
                   again();
                 }
-                public void onError(int e) { again(); }
-                public void onReadyForSpeech(Bundle b) {} public void onBeginningOfSpeech() {}
+                public void onError(int e) {
+                  if (e != 6 && e != 7) status = "Mic error code: " + e;
+                  if (e == 5 || e == 8 || e == 11) { sr.destroy(); sr = SpeechRecognizer.createSpeechRecognizer(Svc.this); sr.setRecognitionListener(this); }
+                  again();
+                }
+                public void onReadyForSpeech(Bundle b) { status = "Sun raha hoon..."; } public void onBeginningOfSpeech() {}
                 public void onRmsChanged(float v) {} public void onBufferReceived(byte[] b) {}
                 public void onEndOfSpeech() {} public void onPartialResults(Bundle b) {}
                 public void onEvent(int t, Bundle b) {}
@@ -111,6 +119,7 @@ jobs:
               if (q.isEmpty() || q.equals("utho")) { awake = System.currentTimeMillis() + 15000; say("Haan bhai, bolo"); }
               else ask(q);
             }
+            void wake() { awake = System.currentTimeMillis() + 15000; status = "Bolo..."; listen(); }
             void say(String s) {
               log += "\nJarvis: " + s; speaking = true; sr.cancel();
               tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "u");
@@ -130,9 +139,9 @@ jobs:
               new Thread(() -> {
                 try {
                   String mem = p.getString("mem", ""), hist = p.getString("hist", "");
-                  String sys = "Tum Jarvis ho, user ke best friend. Chhota Hinglish jawab do, kabhi kabhi khud suggestion do. "
-                    + "Sirf JSON do: {\"say\":\"\",\"action\":\"none|open|call|answer|end|whatsapp\",\"name\":\"\",\"text\":\"\",\"remember\":\"\"}. "
-                    + "name = app ya contact. remember = user ke baare mein nayi yaad rakhne wali baat. Action sirf user ke kehne par.\n"
+                  String sys = "Tum Jarvis ho, 25 saal ke ladke jaise, user ke best friend. Chhota Hinglish jawab do, kabhi kabhi khud suggestion do. "
+                    + "Sirf JSON do: {\"say\":\"\",\"action\":\"none|open|close|call|answer|end|whatsapp|image\",\"name\":\"\",\"text\":\"\",\"remember\":\"\"}. "
+                    + "name = app ya contact. image action mein text = photo ka English description. remember = user ke baare mein nayi yaad rakhne wali baat. Action sirf user ke kehne par.\n"
                     + "Time: " + new Date() + "\nYaadein: " + mem + "\nPichli baat: " + hist;
                   JSONObject body = new JSONObject()
                     .put("systemInstruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys))))
@@ -159,7 +168,9 @@ jobs:
                       startActivity(pm.getLaunchIntentForPackage(i.activityInfo.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); ok = true; break;
                     }
                   if (!ok) s = "Ye app nahi mila";
-                } else if (a.equals("answer")) tm.acceptRingingCall();
+                } else if (a.equals("close")) { startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); s = "Home screen par aa gaya"; }
+                else if (a.equals("image")) { img(t, null); return; }
+                else if (a.equals("answer")) tm.acceptRingingCall();
                 else if (a.equals("end")) tm.endCall();
                 else if (a.equals("call")) {
                   String num = number(n);
@@ -180,6 +191,36 @@ jobs:
                 }
               } catch (Exception e) { s = "Ye nahi ho paya, permission check karo"; }
               say(s);
+            }
+            void img(String prompt, Uri src) {
+              say("Ek minute, photo par kaam kar raha hoon");
+              new Thread(() -> {
+                try {
+                  JSONArray in = new JSONArray().put(new JSONObject().put("text", prompt));
+                  if (src != null) {
+                    Bitmap b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), src), (d, i, z) -> {
+                      d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                      int big = Math.max(i.getSize().getWidth(), i.getSize().getHeight());
+                      if (big > 1536) d.setTargetSampleSize(big / 1536 + 1);
+                    });
+                    ByteArrayOutputStream o = new ByteArrayOutputStream(); b.compress(Bitmap.CompressFormat.JPEG, 90, o);
+                    in.put(new JSONObject().put("inlineData", new JSONObject().put("mimeType", "image/jpeg").put("data", Base64.encodeToString(o.toByteArray(), Base64.NO_WRAP))));
+                  }
+                  String res = http("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-image:generateContent",
+                    new JSONObject().put("contents", new JSONArray().put(new JSONObject().put("parts", in))).toString(), p.getString("key", ""));
+                  JSONArray out = new JSONObject(res).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+                  JSONObject pic = null;
+                  for (int k = 0; k < out.length(); k++) if (out.getJSONObject(k).has("inlineData")) pic = out.getJSONObject(k).getJSONObject("inlineData");
+                  ContentValues v = new ContentValues();
+                  v.put("_display_name", "jarvis_" + System.currentTimeMillis()); v.put("mime_type", pic.getString("mimeType")); v.put("relative_path", "Pictures/Jarvis");
+                  Uri u = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                  try (OutputStream os = getContentResolver().openOutputStream(u)) { os.write(Base64.decode(pic.getString("data"), Base64.DEFAULT)); }
+                  h.post(() -> {
+                    say("Photo gallery mein save ho gayi");
+                    startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(u, "image/*").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                  });
+                } catch (Exception e) { h.post(() -> say("Photo nahi bani. Photo ke liye paid API key chahiye.")); }
+              }).start();
             }
             String number(String name) {
               if (name.isEmpty()) return null;
@@ -214,6 +255,11 @@ jobs:
               sv.addView(chat); r.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
               EditText in = new EditText(this); in.setHint("Type karo..."); in.setTextColor(-1); in.setHintTextColor(0xFF5577AA); r.addView(in);
               button(r, "SEND", v -> { if (Svc.me != null) { Svc.me.ask(in.getText().toString()); in.setText(""); } });
+              button(r, "BOLO", v -> { if (Svc.me != null) Svc.me.wake(); });
+              button(r, "PHOTO THIK KARO", v -> {
+                edit = in.getText().toString().trim();
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 2);
+              });
               button(r, "API KEY / CITY", v -> setup());
               button(r, "PERMISSIONS", v -> {
                 if (!Settings.canDrawOverlays(this)) startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
@@ -226,55 +272,18 @@ jobs:
                 Date d = new Date();
                 clock.setText(new SimpleDateFormat("hh:mm:ss a").format(d));
                 date.setText(new SimpleDateFormat("EEEE, dd MMMM yyyy  '• Week' w").format(d));
-                if (!chat.getText().toString().equals(Svc.log)) { chat.setText(Svc.log); sv.post(() -> sv.fullScroll(130)); }
+                String now = Svc.log + "\n\n" + Svc.status;
+                if (!chat.getText().toString().equals(now)) { chat.setText(now); sv.post(() -> sv.fullScroll(130)); }
                 h.postDelayed(this, 1000);
               }});
               weather();
+            }
+            String edit = "";
+            protected void onActivityResult(int c, int res, Intent d) {
+              if (c == 2 && res == RESULT_OK && d != null && Svc.me != null)
+                Svc.me.img(edit.isEmpty() ? "Is photo ki quality, roshni aur sharpness sudharo, chehra mat badlo" : edit, d.getData());
             }
             public void onRequestPermissionsResult(int c, String[] n, int[] g) { start(); }
             protected void onResume() { super.onResume(); start(); }
             void start() {
               if (checkSelfPermission("android.permission.RECORD_AUDIO") == 0) startForegroundService(new Intent(this, Svc.class));
-            }
-            static class Holo extends View {
-              android.graphics.Paint q = new android.graphics.Paint(1); float a;
-              Holo(Context c) { super(c); q.setStyle(android.graphics.Paint.Style.STROKE); }
-              protected void onDraw(android.graphics.Canvas c) {
-                float x = getWidth() / 2f, y = getHeight() / 2f, m = Math.min(x, y) - 20;
-                for (int i = 0; i < 4; i++) {
-                  float rad = m * (1 - i * 0.11f), dir = i % 2 == 0 ? 1 : -1;
-                  q.setStrokeWidth(i == 1 ? 14 : 4); q.setColor(i == 2 ? 0xFF2979FF : 0xFF00E5FF);
-                  q.setAlpha(255 - i * 40);
-                  for (int k = 0; k < 3; k++) c.drawArc(x - rad, y - rad, x + rad, y + rad, a * dir * (i + 1) + k * 120, 50 + i * 15, false, q);
-                }
-                q.setStrokeWidth(2); q.setAlpha(90); c.drawCircle(x, y, m * (0.55f + 0.03f * (float) Math.sin(a / 15)), q);
-                a += 0.6f; postInvalidateDelayed(30);
-              }
-            }
-            void setup() {
-              LinearLayout r = new LinearLayout(this); r.setOrientation(1);
-              EditText k = new EditText(this), c = new EditText(this);
-              k.setHint("Gemini API key"); k.setText(p.getString("key", "")); c.setHint("City"); c.setText(p.getString("city", "Delhi"));
-              r.addView(k); r.addView(c);
-              new AlertDialog.Builder(this).setView(r).setPositiveButton("SAVE", (d, w) -> {
-                p.edit().putString("key", k.getText().toString().trim()).putString("city", c.getText().toString().trim()).apply(); weather();
-              }).show();
-            }
-            void weather() {
-              String city = p.getString("city", "Delhi");
-              new Thread(() -> {
-                try {
-                  JSONObject g = new JSONObject(Svc.http("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + URLEncoder.encode(city, "UTF-8"), null, null))
-                    .getJSONArray("results").getJSONObject(0);
-                  JSONObject w = new JSONObject(Svc.http("https://api.open-meteo.com/v1/forecast?current=temperature_2m,relative_humidity_2m&latitude="
-                    + g.getDouble("latitude") + "&longitude=" + g.getDouble("longitude"), null, null)).getJSONObject("current");
-                  String t = city + "  " + w.getDouble("temperature_2m") + "°C  •  Humidity " + w.getInt("relative_humidity_2m") + "%";
-                  h.post(() -> weather.setText(t));
-                } catch (Exception e) { h.post(() -> weather.setText("Weather nahi mila")); }
-              }).start();
-            }
-          }
-          EOF
-      - run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with: {name: Jarvis-APK, path: app/build/outputs/apk/debug/app-debug.apk}
